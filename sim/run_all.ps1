@@ -6,7 +6,6 @@ $Root     = Split-Path -Parent $PSScriptRoot
 $RTL      = "$Root\rtl"
 $TB       = "$Root\tb"
 $Out      = "$Root\sim\out"
-$PKG      = "$RTL\core\gpu_pkg.sv"
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 
@@ -52,65 +51,61 @@ $results = @{}
 # ---- ALU ----
 if ($TestName -in "all","alu") {
   $results["tb_alu"] = Run-TB "tb_alu" "tb_alu" @(
-    $PKG,
-    "$RTL\core\alu.sv",
-    "$TB\core\tb_alu.sv"
+    "$RTL\core\alu.v",
+    "$TB\core\tb_alu.v"
   )
 }
 
 # ---- SIMD Engine ----
 if ($TestName -in "all","simd") {
   $results["tb_simd_engine"] = Run-TB "tb_simd_engine" "tb_simd_engine" @(
-    $PKG,
-    "$RTL\core\alu.sv",
-    "$RTL\core\fpu.sv",
-    "$RTL\core\register_file.sv",
-    "$RTL\core\simd_lane.sv",
-    "$RTL\core\simd_engine.sv",
-    "$TB\core\tb_simd_engine.sv"
+    "$RTL\core\alu.v",
+    "$RTL\core\fpu.v",
+    "$RTL\core\register_file.v",
+    "$RTL\core\simd_lane.v",
+    "$RTL\core\simd_engine.v",
+    "$TB\core\tb_simd_engine.v"
   )
 }
 
 # ---- Warp Scheduler ----
 if ($TestName -in "all","sched") {
   $results["tb_warp_scheduler"] = Run-TB "tb_warp_scheduler" "tb_warp_scheduler" @(
-    $PKG,
-    "$RTL\core\warp_scheduler.sv",
-    "$TB\core\tb_warp_scheduler.sv"
+    "$RTL\core\warp_scheduler.v",
+    "$TB\core\tb_warp_scheduler.v"
   )
 }
 
 # ---- Rasterizer ----
 if ($TestName -in "all","rast") {
   $results["tb_rasterizer"] = Run-TB "tb_rasterizer" "tb_rasterizer" @(
-    "$RTL\rasterizer\rasterizer.sv",
-    "$TB\pipeline\tb_rasterizer.sv"
+    "$RTL\rasterizer\rasterizer.v",
+    "$TB\pipeline\tb_rasterizer.v"
   )
 }
 
 # ---- Full System ----
 if ($TestName -in "all","system") {
   $results["tb_gpu_top"] = Run-TB "tb_gpu_top" "tb_gpu_top" @(
-    $PKG,
-    "$RTL\core\alu.sv",
-    "$RTL\core\fpu.sv",
-    "$RTL\core\register_file.sv",
-    "$RTL\core\simd_lane.sv",
-    "$RTL\core\simd_engine.sv",
-    "$RTL\core\warp_scheduler.sv",
-    "$RTL\core\instruction_fetch.sv",
-    "$RTL\core\command_processor.sv",
-    "$RTL\memory\shared_memory.sv",
-    "$RTL\memory\global_memory.sv",
-    "$RTL\memory\texture_cache.sv",
-    "$RTL\pipeline\vertex_shader.sv",
-    "$RTL\rasterizer\primitive_assembly.sv",
-    "$RTL\rasterizer\rasterizer.sv",
-    "$RTL\pipeline\fragment_shader.sv",
-    "$RTL\display\framebuffer.sv",
-    "$RTL\display\vga_controller.sv",
-    "$RTL\top\gpu_top.sv",
-    "$TB\system\tb_gpu_top.sv"
+    "$RTL\core\alu.v",
+    "$RTL\core\fpu.v",
+    "$RTL\core\register_file.v",
+    "$RTL\core\simd_lane.v",
+    "$RTL\core\simd_engine.v",
+    "$RTL\core\warp_scheduler.v",
+    "$RTL\core\instruction_fetch.v",
+    "$RTL\core\command_processor.v",
+    "$RTL\memory\shared_memory.v",
+    "$RTL\memory\global_memory.v",
+    "$RTL\memory\texture_cache.v",
+    "$RTL\pipeline\vertex_shader.v",
+    "$RTL\rasterizer\primitive_assembly.v",
+    "$RTL\rasterizer\rasterizer.v",
+    "$RTL\pipeline\fragment_shader.v",
+    "$RTL\display\framebuffer.v",
+    "$RTL\display\vga_controller.v",
+    "$RTL\top\gpu_top.v",
+    "$TB\system\tb_gpu_top.v"
   )
 }
 

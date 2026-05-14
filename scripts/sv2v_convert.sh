@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Convert all SystemVerilog RTL to Verilog 2005 using sv2v.
-# Output goes to build/verilog/ -- consumed by OpenLane.
+# Copy RTL Verilog files to build/verilog/ for OpenLane consumption.
+# The codebase is already Verilog 2001 -- no sv2v conversion needed.
 # Usage: bash scripts/sv2v_convert.sh
 set -e
 
@@ -8,61 +8,41 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build/verilog"
 mkdir -p "$OUT"
 
-command -v sv2v >/dev/null 2>&1 || {
-  echo "sv2v not found. Install with:"
-  echo "  sudo apt-get install sv2v"
-  echo "  or: https://github.com/zachjs/sv2v/releases"
-  exit 1
-}
+RTL="$ROOT/rtl"
 
-PKG="$ROOT/rtl/core/gpu_pkg.sv"
-
-# Modules that import gpu_pkg -- package must come first in the sv2v call
-pkg_modules=(
-  "$ROOT/rtl/core/alu.sv"
-  "$ROOT/rtl/core/fpu.sv"
-  "$ROOT/rtl/core/register_file.sv"
-  "$ROOT/rtl/core/simd_lane.sv"
-  "$ROOT/rtl/core/simd_engine.sv"
-  "$ROOT/rtl/core/warp_scheduler.sv"
-  "$ROOT/rtl/core/instruction_fetch.sv"
-  "$ROOT/rtl/core/command_processor.sv"
-  "$ROOT/rtl/memory/shared_memory.sv"
-  "$ROOT/rtl/memory/global_memory.sv"
-  "$ROOT/rtl/memory/texture_cache.sv"
-  "$ROOT/rtl/pipeline/fragment_shader.sv"
-  "$ROOT/rtl/display/framebuffer.sv"
-  "$ROOT/rtl/raytracing/ray_triangle_intersect.sv"
-  "$ROOT/rtl/tensor/tensor_core.sv"
-  "$ROOT/rtl/top/gpu_top.sv"
+modules=(
+  "$RTL/core/alu.v"
+  "$RTL/core/fpu.v"
+  "$RTL/core/register_file.v"
+  "$RTL/core/simd_lane.v"
+  "$RTL/core/simd_engine.v"
+  "$RTL/core/warp_scheduler.v"
+  "$RTL/core/instruction_fetch.v"
+  "$RTL/core/command_processor.v"
+  "$RTL/memory/shared_memory.v"
+  "$RTL/memory/global_memory.v"
+  "$RTL/memory/texture_cache.v"
+  "$RTL/pipeline/vertex_shader.v"
+  "$RTL/pipeline/fragment_shader.v"
+  "$RTL/rasterizer/primitive_assembly.v"
+  "$RTL/rasterizer/rasterizer.v"
+  "$RTL/display/framebuffer.v"
+  "$RTL/display/vga_controller.v"
+  "$RTL/raytracing/ray_triangle_intersect.v"
+  "$RTL/tensor/tensor_core.v"
+  "$RTL/top/gpu_top.v"
 )
 
-# Modules with no gpu_pkg import
-standalone_modules=(
-  "$ROOT/rtl/pipeline/vertex_shader.sv"
-  "$ROOT/rtl/rasterizer/primitive_assembly.sv"
-  "$ROOT/rtl/rasterizer/rasterizer.sv"
-  "$ROOT/rtl/display/vga_controller.sv"
-)
-
-echo "=== Converting pkg-dependent modules ==="
-for src in "${pkg_modules[@]}"; do
-  base=$(basename "$src" .sv)
+echo "=== Copying RTL to $OUT ==="
+for src in "${modules[@]}"; do
+  base=$(basename "$src")
   echo "  $base"
-  sv2v "$PKG" "$src" -w "$OUT/${base}.v"
+  cp "$src" "$OUT/$base"
 done
 
-echo "=== Converting standalone modules ==="
-for src in "${standalone_modules[@]}"; do
-  base=$(basename "$src" .sv)
-  echo "  $base"
-  sv2v "$src" -w "$OUT/${base}.v"
-done
-
-# gpu_pkg itself (converted standalone, used as reference)
-echo "  gpu_pkg"
-sv2v "$PKG" -w "$OUT/gpu_pkg.v"
+# gpu_defs.vh must be present alongside modules that include it
+cp "$RTL/core/gpu_defs.vh" "$OUT/gpu_defs.vh"
 
 echo ""
-echo "Done. Verilog files written to: $OUT"
+echo "Done. Files written to: $OUT"
 echo "File count: $(ls "$OUT"/*.v | wc -l)"

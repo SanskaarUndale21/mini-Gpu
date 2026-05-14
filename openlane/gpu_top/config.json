@@ -9,7 +9,6 @@
   "DESIGN_NAME": "gpu_top",
 
   "VERILOG_FILES": [
-    "dir::../../build/verilog/gpu_pkg.v",
     "dir::../../build/verilog/alu.v",
     "dir::../../build/verilog/fpu.v",
     "dir::../../build/verilog/register_file.v",
