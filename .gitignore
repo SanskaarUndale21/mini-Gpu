@@ -1,0 +1,11 @@
+sim/out/
+*.vcd
+*.fst
+__pycache__/
+*.pyc
+vivado/
+*.jou
+*.log
+*.dcp
+*.bit
+.Xil/
