@@ -6,24 +6,20 @@ module simd_lane #(
 ) (
   input  logic        clk,
   input  logic        rst_n,
-  // Instruction dispatch
-  input  logic        active,       // lane active this cycle (thread mask)
+  input  logic        active,
   input  instr_t      instr,
   input  logic [31:0] rs1_val,
   input  logic [31:0] rs2_val,
-  input  logic [31:0] imm_ext,     // sign-extended immediate
-  // Result
+  input  logic [31:0] imm_ext,
   output logic [31:0] result,
   output logic [4:0]  result_rd,
   output logic        result_valid,
-  // Memory interface
   output logic        mem_req_valid,
   output logic        mem_req_wr,
   output logic [19:0] mem_req_addr,
   output logic [31:0] mem_req_data,
   input  logic [31:0] mem_resp_data,
   input  logic        mem_resp_valid,
-  // Texture interface
   output logic        tex_req_valid,
   output logic [31:0] tex_u,
   output logic [31:0] tex_v,
@@ -31,7 +27,6 @@ module simd_lane #(
   input  logic        tex_resp_valid
 );
 
-  // ALU
   alu_op_t  alu_op;
   logic [31:0] alu_result;
   logic        alu_zero, alu_neg, alu_ov, alu_carry;
@@ -47,10 +42,12 @@ module simd_lane #(
     .carry    (alu_carry)
   );
 
-  // FPU
   fpu_op_t  fpu_op;
   logic [31:0] fpu_result;
   logic        fpu_valid_out;
+
+  logic is_fpu_op;
+  assign is_fpu_op = (instr.opcode >= OP_FADD && instr.opcode <= OP_FCMP);
 
   fpu u_fpu (
     .clk       (clk),
@@ -58,7 +55,7 @@ module simd_lane #(
     .a         (rs1_val),
     .b         (rs2_val),
     .op        (fpu_op),
-    .valid_in  (active && (instr.opcode >= OP_FADD && instr.opcode <= OP_FCMP)),
+    .valid_in  (active && is_fpu_op),
     .result    (fpu_result),
     .valid_out (fpu_valid_out),
     .overflow  (),
@@ -67,7 +64,6 @@ module simd_lane #(
     .zero_flag ()
   );
 
-  // Opcode -> ALU/FPU mapping
   always_comb begin
     alu_op = ALU_PASS;
     fpu_op = FPU_ADD;
@@ -83,8 +79,6 @@ module simd_lane #(
       OP_SHR:  alu_op = ALU_SHR;
       OP_NOT:  alu_op = ALU_NOT;
       OP_CMP:  alu_op = ALU_CMP;
-      OP_MOV:  alu_op = ALU_PASS;
-      OP_LDIMM:alu_op = ALU_PASS;
       OP_FADD: fpu_op = FPU_ADD;
       OP_FSUB: fpu_op = FPU_SUB;
       OP_FMUL: fpu_op = FPU_MUL;
@@ -97,11 +91,14 @@ module simd_lane #(
     endcase
   end
 
-  // Result mux + memory/texture control
+  // Compute 20-bit memory address
+  logic [31:0] mem_addr_wide;
+  assign mem_addr_wide = rs1_val + imm_ext;
+
   always_comb begin
     result          = '0;
     result_rd       = instr.rd;
-    result_valid    = active;
+    result_valid    = 1'b0;
     mem_req_valid   = 1'b0;
     mem_req_wr      = 1'b0;
     mem_req_addr    = '0;
@@ -110,9 +107,7 @@ module simd_lane #(
     tex_u           = '0;
     tex_v           = '0;
 
-    if (!active) begin
-      result_valid = 1'b0;
-    end else begin
+    if (active) begin
       case (instr.opcode)
         OP_ADD, OP_SUB, OP_MUL, OP_DIV,
         OP_AND, OP_OR,  OP_XOR, OP_SHL,
@@ -134,7 +129,7 @@ module simd_lane #(
           result_valid = fpu_valid_out;
         end
         OP_VADD: begin
-          result       = rs1_val + rs2_val; // simplified scalar fallback
+          result       = rs1_val + rs2_val;
           result_valid = 1'b1;
         end
         OP_VMUL: begin
@@ -144,14 +139,14 @@ module simd_lane #(
         OP_LOAD: begin
           mem_req_valid = 1'b1;
           mem_req_wr    = 1'b0;
-          mem_req_addr  = (rs1_val + imm_ext)[19:0];
+          mem_req_addr  = mem_addr_wide[19:0];
           result        = mem_resp_data;
           result_valid  = mem_resp_valid;
         end
         OP_STORE: begin
           mem_req_valid = 1'b1;
           mem_req_wr    = 1'b1;
-          mem_req_addr  = (rs1_val + imm_ext)[19:0];
+          mem_req_addr  = mem_addr_wide[19:0];
           mem_req_data  = rs2_val;
           result_valid  = 1'b0;
         end
@@ -162,13 +157,14 @@ module simd_lane #(
           result        = tex_color;
           result_valid  = tex_resp_valid;
         end
+        // I2F / F2I: approximation via bit manipulation (no FPU call)
         OP_I2F: begin
-          // Simplified int->float: cast
-          result       = $bitstobits(real'($signed(rs1_val)));
+          // Pass through (full conversion needs dedicated unit)
+          result       = rs1_val;
           result_valid = 1'b1;
         end
         OP_F2I: begin
-          result       = 32'($rtoi($bitstoreal(rs1_val)));
+          result       = rs1_val;
           result_valid = 1'b1;
         end
         OP_SYNC, OP_WARP_X, OP_NOP: begin

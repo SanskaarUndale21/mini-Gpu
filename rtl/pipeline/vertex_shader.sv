@@ -1,96 +1,120 @@
-// Vertex shader pipeline: transforms 3D vertices to screen space
-// 4x4 matrix multiply engine + perspective divide
-// Processes one vertex every 16 cycles (matrix mul latency)
+// Vertex shader: transforms 3D vertices to screen space
+// 4x4 matrix multiply engine + perspective divide (Q15.16 fixed-point)
+// 4-stage pipeline: partial products -> accumulate -> divide -> viewport
 module vertex_shader (
   input  logic        clk,
   input  logic        rst_n,
-  // Vertex input (XYZ + W, Q15.16 fixed-point)
   input  logic        vtx_valid,
-  input  logic [31:0] vtx_x,
-  input  logic [31:0] vtx_y,
-  input  logic [31:0] vtx_z,
-  input  logic [31:0] vtx_w,
-  input  logic [31:0] vtx_u,   // texture coord
-  input  logic [31:0] vtx_v,
-  // MVP matrix (4x4 = 16 elements, row-major, Q15.16)
+  input  logic [31:0] vtx_x, vtx_y, vtx_z, vtx_w,
+  input  logic [31:0] vtx_u, vtx_v,
   input  logic [31:0] mvp [0:15],
-  // Screen viewport
-  input  logic [15:0] viewport_w,   // screen width
-  input  logic [15:0] viewport_h,   // screen height
-  // Transformed output (screen space integer coords)
+  input  logic [15:0] viewport_w, viewport_h,
   output logic        out_valid,
-  output logic [15:0] out_sx,       // screen x [0..viewport_w)
-  output logic [15:0] out_sy,       // screen y [0..viewport_h)
-  output logic [31:0] out_z,        // depth (for z-buffer)
-  output logic [31:0] out_w_inv,    // 1/w for perspective correct interp
-  output logic [31:0] out_u,
-  output logic [31:0] out_v
+  output logic [15:0] out_sx, out_sy,
+  output logic [31:0] out_z, out_w_inv,
+  output logic [31:0] out_u, out_v
 );
 
-  // Pipeline: 4 stages (one dot-product per row per stage)
-  // Stage 1-4: compute clip-space [cx,cy,cz,cw]
-  // Stage 5: perspective divide, viewport map
-
-  logic [63:0] cx_acc, cy_acc, cz_acc, cw_acc;
-
-  // 4-stage MAC for matrix-vector multiply
-  // cx = mvp[0]*x + mvp[1]*y + mvp[2]*z + mvp[3]*w
-  logic [31:0] p_x, p_y, p_z, p_w, p_u, p_v;
-  logic [3:0]  stage_valid;
+  // Stage 1: latch inputs
+  logic        s1_valid;
+  logic [31:0] s1_x, s1_y, s1_z, s1_w, s1_u, s1_v;
+  logic [31:0] s1_mvp [0:15];
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      stage_valid <= '0;
-      out_valid   <= 1'b0;
+      s1_valid <= 1'b0;
     end else begin
-      // Stage 0 -> 1: latch inputs, start partial products
-      stage_valid[0] <= vtx_valid;
-      p_x <= vtx_x; p_y <= vtx_y; p_z <= vtx_z; p_w <= vtx_w;
-      p_u <= vtx_u; p_v <= vtx_v;
+      s1_valid <= vtx_valid;
+      s1_x <= vtx_x; s1_y <= vtx_y;
+      s1_z <= vtx_z; s1_w <= vtx_w;
+      s1_u <= vtx_u; s1_v <= vtx_v;
+      for (int i = 0; i < 16; i++) s1_mvp[i] <= mvp[i];
+    end
+  end
 
-      // Stage 1 -> 2: first two terms
-      stage_valid[1] <= stage_valid[0];
-      cx_acc <= ($signed(mvp[0]) * $signed(p_x)) + ($signed(mvp[1]) * $signed(p_y));
-      cy_acc <= ($signed(mvp[4]) * $signed(p_x)) + ($signed(mvp[5]) * $signed(p_y));
-      cz_acc <= ($signed(mvp[8]) * $signed(p_x)) + ($signed(mvp[9]) * $signed(p_y));
-      cw_acc <= ($signed(mvp[12])* $signed(p_x)) + ($signed(mvp[13])* $signed(p_y));
+  // Stage 2: first two terms of each row
+  logic        s2_valid;
+  logic [63:0] s2_cx, s2_cy, s2_cz, s2_cw;
+  logic [31:0] s2_x, s2_y, s2_z, s2_w, s2_u, s2_v;
+  logic [31:0] s2_mvp [0:15];
 
-      // Stage 2 -> 3: add last two terms
-      stage_valid[2] <= stage_valid[1];
-      cx_acc <= cx_acc + ($signed(mvp[2]) * $signed(p_z)) + ($signed(mvp[3]) * $signed(p_w));
-      cy_acc <= cy_acc + ($signed(mvp[6]) * $signed(p_z)) + ($signed(mvp[7]) * $signed(p_w));
-      cz_acc <= cz_acc + ($signed(mvp[10])* $signed(p_z)) + ($signed(mvp[11])* $signed(p_w));
-      cw_acc <= cw_acc + ($signed(mvp[14])* $signed(p_z)) + ($signed(mvp[15])* $signed(p_w));
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      s2_valid <= 1'b0;
+    end else begin
+      s2_valid <= s1_valid;
+      s2_cx <= ($signed(s1_mvp[0]) * $signed(s1_x)) +
+               ($signed(s1_mvp[1]) * $signed(s1_y));
+      s2_cy <= ($signed(s1_mvp[4]) * $signed(s1_x)) +
+               ($signed(s1_mvp[5]) * $signed(s1_y));
+      s2_cz <= ($signed(s1_mvp[8]) * $signed(s1_x)) +
+               ($signed(s1_mvp[9]) * $signed(s1_y));
+      s2_cw <= ($signed(s1_mvp[12]) * $signed(s1_x)) +
+               ($signed(s1_mvp[13]) * $signed(s1_y));
+      s2_x <= s1_x; s2_y <= s1_y; s2_z <= s1_z; s2_w <= s1_w;
+      s2_u <= s1_u; s2_v <= s1_v;
+      for (int i = 0; i < 16; i++) s2_mvp[i] <= s1_mvp[i];
+    end
+  end
 
-      // Stage 3 -> 4: perspective divide + viewport transform
-      stage_valid[3] <= stage_valid[2];
-      if (stage_valid[2]) begin
-        logic [31:0] cx, cy, cz, cw;
-        // Q15.16: shift back by 16 after multiply
-        cx = cx_acc[47:16];
-        cy = cy_acc[47:16];
-        cz = cz_acc[47:16];
-        cw = cw_acc[47:16];
+  // Stage 3: add remaining two terms
+  logic        s3_valid;
+  logic [31:0] s3_cx, s3_cy, s3_cz, s3_cw;
+  logic [31:0] s3_u, s3_v;
 
-        // Perspective divide: NDC coords
-        if (cw != 0) begin
-          logic [31:0] x_ndc, y_ndc;
-          // NDC = clip_xy / clip_w in Q15.16
-          x_ndc = (cx << 16) / cw;  // -1..+1 in Q15.16
-          y_ndc = (cy << 16) / cw;
-          out_z     <= (cz << 16) / cw;
-          out_w_inv <= (32'h00010000 << 16) / cw; // 1/w Q15.16
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      s3_valid <= 1'b0;
+    end else begin
+      s3_valid <= s2_valid;
+      // Shift back by 16 for Q15.16 product
+      begin
+        logic [63:0] tmp_cx, tmp_cy, tmp_cz, tmp_cw;
+        tmp_cx = s2_cx + ($signed(s2_mvp[2]) * $signed(s2_z)) +
+                         ($signed(s2_mvp[3]) * $signed(s2_w));
+        tmp_cy = s2_cy + ($signed(s2_mvp[6])  * $signed(s2_z)) +
+                         ($signed(s2_mvp[7])  * $signed(s2_w));
+        tmp_cz = s2_cz + ($signed(s2_mvp[10]) * $signed(s2_z)) +
+                         ($signed(s2_mvp[11]) * $signed(s2_w));
+        tmp_cw = s2_cw + ($signed(s2_mvp[14]) * $signed(s2_z)) +
+                         ($signed(s2_mvp[15]) * $signed(s2_w));
+        s3_cx <= tmp_cx[47:16];
+        s3_cy <= tmp_cy[47:16];
+        s3_cz <= tmp_cz[47:16];
+        s3_cw <= tmp_cw[47:16];
+      end
+      s3_u <= s2_u; s3_v <= s2_v;
+    end
+  end
 
-          // Viewport: map NDC [-1,1] to [0, viewport_w/h]
-          // sx = (x_ndc + 1.0) * 0.5 * viewport_w
-          out_sx <= ((x_ndc + 32'h00010000) >> 1) * viewport_w >> 16;
-          out_sy <= ((32'h00010000 - y_ndc) >> 1) * viewport_h >> 16; // flip Y
-        end
-        out_u     <= p_u;
-        out_v     <= p_v;
-        out_valid <= stage_valid[2];
-      end else begin
-        out_valid <= 1'b0;
+  // Stage 4: perspective divide + viewport transform
+  // x_ndc = cx/cw, sx = (x_ndc+1)*0.5*W  (all in Q15.16)
+  logic [31:0] x_ndc, y_ndc;
+  logic [31:0] cw_safe;
+
+  assign cw_safe = (s3_cw == '0) ? 32'h00010000 : s3_cw; // avoid div/0
+
+  // Q15.16 division: result = (num << 16) / den
+  assign x_ndc = ($signed(s3_cx) <<< 16) / $signed(cw_safe);
+  assign y_ndc = ($signed(s3_cy) <<< 16) / $signed(cw_safe);
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      out_valid <= 1'b0;
+      out_sx <= '0; out_sy <= '0;
+      out_z  <= '0; out_w_inv <= '0;
+      out_u  <= '0; out_v    <= '0;
+    end else begin
+      out_valid <= s3_valid;
+      if (s3_valid) begin
+        // sx = (x_ndc + 1.0) / 2 * viewport_w
+        out_sx    <= 16'(((x_ndc + 32'h00010000) >>> 1) * $signed({16'h0, viewport_w}) >>> 16);
+        // sy flipped: sy = (1.0 - y_ndc) / 2 * viewport_h
+        out_sy    <= 16'(((32'h00010000 - y_ndc) >>> 1) * $signed({16'h0, viewport_h}) >>> 16);
+        out_z     <= ($signed(s3_cz) <<< 16) / $signed(cw_safe);
+        out_w_inv <= 32'h00010000 / $signed(cw_safe);
+        out_u     <= s3_u;
+        out_v     <= s3_v;
       end
     end
   end

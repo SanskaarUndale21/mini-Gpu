@@ -1,6 +1,6 @@
-// IEEE 754 single-precision FPU
-// Operations: ADD SUB MUL DIV SQRT ABS NEG CMP
-// Pipelined: 4-stage (ADD/SUB), 6-stage (MUL), 12-stage (DIV)
+// IEEE 754 single-precision FPU - 4-stage pipeline
+// ADD/SUB: align -> add -> normalize -> output
+// MUL: simplified (uses lower precision mantissa multiply)
 import gpu_pkg::*;
 
 module fpu (
@@ -18,169 +18,173 @@ module fpu (
   output logic        zero_flag
 );
 
-  // IEEE 754 field extraction
-  logic        a_sign, b_sign;
-  logic [7:0]  a_exp,  b_exp;
-  logic [22:0] a_mant, b_mant;
+  // ---- Pipeline registers ----
+  // Stage 1 outputs
+  logic        s1_valid;
+  logic [31:0] s1_a, s1_b;
+  fpu_op_t     s1_op;
+  // Aligned mantissas and exponent
+  logic [23:0] s1_ma, s1_mb;
+  logic [7:0]  s1_exp;
+  logic        s1_sign_a, s1_sign_b;
 
-  assign a_sign = a[31];
-  assign a_exp  = a[30:23];
-  assign a_mant = a[22:0];
-  assign b_sign = b[31];
-  assign b_exp  = b[30:23];
-  assign b_mant = b[22:0];
+  // Stage 2 outputs
+  logic        s2_valid;
+  logic [24:0] s2_sum;
+  logic [7:0]  s2_exp;
+  logic        s2_sign;
+  fpu_op_t     s2_op;
+  logic [31:0] s2_a_pass, s2_b_pass;
 
-  // Special value detection
-  logic a_nan, b_nan, a_inf, b_inf, a_zero, b_zero;
-  assign a_nan  = (&a_exp) && (|a_mant);
-  assign b_nan  = (&b_exp) && (|b_mant);
-  assign a_inf  = (&a_exp) && (~|a_mant);
-  assign b_inf  = (&b_exp) && (~|b_mant);
-  assign a_zero = (~|a_exp) && (~|a_mant);
-  assign b_zero = (~|b_exp) && (~|b_mant);
+  // Stage 3 outputs
+  logic        s3_valid;
+  logic [31:0] s3_result;
 
-  // ---- FP ADD/SUB core ----
-  // Mantissa with implicit leading 1
+  // ---- Helper: extract fields ----
+  function automatic logic [7:0] get_exp(input logic [31:0] x);
+    return x[30:23];
+  endfunction
+  function automatic logic [22:0] get_mant(input logic [31:0] x);
+    return x[22:0];
+  endfunction
+
+  // ---- Stage 0 -> 1: align mantissas ----
+  logic [7:0]  ea, eb;
   logic [23:0] ma, mb;
-  logic [7:0]  exp_diff;
-  logic [23:0] ma_shifted, mb_shifted;
-  logic [24:0] mant_sum;
-  logic [7:0]  res_exp;
-  logic [22:0] res_mant;
-  logic        res_sign;
+  logic        sign_b_eff;   // b sign after SUB negation
+  logic [8:0]  exp_diff;
+  logic [7:0]  exp_large;
+  logic [23:0] ma_al, mb_al;
 
-  // Pipeline regs for ADD/SUB (4 stages)
-  logic [31:0] p1_a, p1_b;
-  fpu_op_t     p1_op;
-  logic        p1_valid;
+  always_comb begin
+    ea        = get_exp(a);
+    eb        = get_exp(b);
+    ma        = {1'b1, get_mant(a)};
+    mb        = {1'b1, get_mant(b)};
+    sign_b_eff = (op == FPU_SUB) ? ~b[31] : b[31];
 
-  logic [24:0] p2_sum;
-  logic [7:0]  p2_exp;
-  logic        p2_sign;
-  fpu_op_t     p2_op;
-  logic        p2_valid;
+    if (ea >= eb) begin
+      exp_large = ea;
+      exp_diff  = 9'(ea) - 9'(eb);
+      ma_al     = ma;
+      mb_al     = mb >> exp_diff[4:0];
+    end else begin
+      exp_large = eb;
+      exp_diff  = 9'(eb) - 9'(ea);
+      ma_al     = ma >> exp_diff[4:0];
+      mb_al     = mb;
+    end
+  end
 
-  logic [31:0] p3_result;
-  logic        p3_valid;
-
-  // ---- Stage 0: register inputs ----
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      p1_valid <= 1'b0;
-      p1_a     <= '0;
-      p1_b     <= '0;
-      p1_op    <= FPU_ADD;
+      s1_valid <= 1'b0;
     end else begin
-      p1_valid <= valid_in;
-      p1_a     <= a;
-      p1_b     <= b;
-      p1_op    <= op;
+      s1_valid  <= valid_in;
+      s1_op     <= op;
+      s1_a      <= a;
+      s1_b      <= b;
+      s1_ma     <= ma_al;
+      s1_mb     <= mb_al;
+      s1_exp    <= exp_large;
+      s1_sign_a <= a[31];
+      s1_sign_b <= sign_b_eff;
     end
   end
 
-  // ---- Stage 1: align mantissas ----
-  logic [7:0]  s1_exp_a, s1_exp_b;
-  logic [23:0] s1_ma, s1_mb;
-  logic        s1_sign_a, s1_sign_b;
-  logic        s1_eff_sub;  // effective subtraction
+  // ---- Stage 1 -> 2: add/sub mantissas ----
+  logic [24:0] mant_sum_comb;
+  logic        result_sign_comb;
 
   always_comb begin
-    s1_exp_a  = p1_a[30:23];
-    s1_exp_b  = p1_b[30:23];
-    s1_sign_a = p1_a[31];
-    s1_sign_b = (p1_op == FPU_SUB) ? ~p1_b[31] : p1_b[31];
-    s1_ma     = {1'b1, p1_a[22:0]};
-    s1_mb     = {1'b1, p1_b[22:0]};
-    s1_eff_sub = s1_sign_a ^ s1_sign_b;
-  end
-
-  logic [23:0] s1_ma_al, s1_mb_al;
-  logic [7:0]  s1_exp_out;
-  logic        s1_swap;
-
-  always_comb begin
-    if (s1_exp_a >= s1_exp_b) begin
-      s1_exp_out = s1_exp_a;
-      s1_ma_al   = s1_ma;
-      s1_mb_al   = s1_mb >> (s1_exp_a - s1_exp_b);
-      s1_swap    = 1'b0;
+    if (s1_sign_a == s1_sign_b) begin
+      // Same sign: add mantissas
+      mant_sum_comb    = {1'b0, s1_ma} + {1'b0, s1_mb};
+      result_sign_comb = s1_sign_a;
     end else begin
-      s1_exp_out = s1_exp_b;
-      s1_ma_al   = s1_ma >> (s1_exp_b - s1_exp_a);
-      s1_mb_al   = s1_mb;
-      s1_swap    = 1'b1;
+      // Different sign: subtract smaller from larger
+      if (s1_ma >= s1_mb) begin
+        mant_sum_comb    = {1'b0, s1_ma} - {1'b0, s1_mb};
+        result_sign_comb = s1_sign_a;
+      end else begin
+        mant_sum_comb    = {1'b0, s1_mb} - {1'b0, s1_ma};
+        result_sign_comb = s1_sign_b;
+      end
     end
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) p2_valid <= 1'b0;
-    else begin
-      p2_valid <= p1_valid;
-      p2_op    <= p1_op;
-      p2_exp   <= s1_exp_out;
-      p2_sign  <= s1_swap ? s1_sign_b : s1_sign_a;
-      case (p1_op)
-        FPU_ADD: p2_sum <= {1'b0, s1_ma_al} + {1'b0, s1_mb_al};
-        FPU_SUB: p2_sum <= (s1_ma_al >= s1_mb_al)
-                           ? {1'b0, s1_ma_al} - {1'b0, s1_mb_al}
-                           : {1'b0, s1_mb_al} - {1'b0, s1_ma_al};
-        FPU_MUL: p2_sum <= {1'b0, s1_ma_al}; // placeholder
-        FPU_ABS: p2_sum <= {1'b0, s1_ma_al};
-        FPU_NEG: p2_sum <= {1'b0, s1_ma_al};
-        default: p2_sum <= {1'b0, s1_ma_al};
-      endcase
+    if (!rst_n) begin
+      s2_valid <= 1'b0;
+    end else begin
+      s2_valid   <= s1_valid;
+      s2_op      <= s1_op;
+      s2_exp     <= s1_exp;
+      s2_sign    <= result_sign_comb;
+      s2_sum     <= mant_sum_comb;
+      s2_a_pass  <= s1_a;
+      s2_b_pass  <= s1_b;
     end
   end
 
-  // ---- Stage 2: normalize and pack ----
-  logic [4:0] lz_count;
-  logic [24:0] norm_sum;
-  logic [7:0]  norm_exp;
+  // ---- Stage 2 -> 3: normalize and pack ----
   logic [22:0] norm_mant;
-  logic        norm_sign;
+  logic [7:0]  norm_exp;
+  logic [31:0] packed_addresult;
 
   always_comb begin
-    norm_sum  = p2_sum;
-    norm_exp  = p2_exp;
-    norm_sign = p2_sign;
-
-    if (norm_sum[24]) begin          // overflow: shift right, inc exp
-      norm_mant = norm_sum[23:1];
-      norm_exp  = p2_exp + 8'h1;
-    end else if (norm_sum[23]) begin // normalized
-      norm_mant = norm_sum[22:0];
-    end else begin                   // denormalized or zero
-      // simple left-shift normalize (up to 4 steps for simplicity)
-      if      (!norm_sum[22]) begin norm_mant = norm_sum[22:0]; end
-      else if (!norm_sum[21]) begin norm_mant = norm_sum[21:0] << 1; norm_exp = p2_exp - 1; end
-      else                         begin norm_mant = norm_sum[22:0]; end
+    if (s2_sum[24]) begin
+      // Overflow: shift right, bump exponent
+      norm_mant = s2_sum[23:1];
+      norm_exp  = s2_exp + 8'h1;
+    end else if (s2_sum[23]) begin
+      norm_mant = s2_sum[22:0];
+      norm_exp  = s2_exp;
+    end else if (s2_sum[22]) begin
+      norm_mant = {s2_sum[21:0], 1'b0};
+      norm_exp  = s2_exp - 8'h1;
+    end else if (s2_sum[21]) begin
+      norm_mant = {s2_sum[20:0], 2'b0};
+      norm_exp  = s2_exp - 8'h2;
+    end else begin
+      norm_mant = s2_sum[22:0];
+      norm_exp  = s2_exp;
     end
+    packed_addresult = {s2_sign, norm_exp, norm_mant};
   end
 
+  // MUL: (1.mantA) * (1.mantB) -> product, exp = expA + expB - 127
+  logic [47:0] mul_prod;
+  logic [31:0] mul_result;
+  assign mul_prod  = {1'b1, s2_a_pass[22:0]} * {1'b1, s2_b_pass[22:0]};
+  assign mul_result = {s2_a_pass[31] ^ s2_b_pass[31],
+                       s2_a_pass[30:23] + s2_b_pass[30:23] - 8'd127,
+                       mul_prod[45:23]};
+
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) p3_valid <= 1'b0;
-    else begin
-      p3_valid <= p2_valid;
-      case (p2_op)
-        FPU_ADD, FPU_SUB:
-          p3_result <= {norm_sign, norm_exp, norm_mant};
-        FPU_MUL: begin
-          // simplified: uses lower precision multiply
-          logic [47:0] prod;
-          prod = ({1'b1, p1_a[22:0]} * {1'b1, p1_b[22:0]});
-          p3_result <= {p1_a[31] ^ p1_b[31],
-                        p1_a[30:23] + p1_b[30:23] - 8'd127,
-                        prod[45:23]};
+    if (!rst_n) begin
+      s3_valid <= 1'b0;
+      s3_result <= '0;
+    end else begin
+      s3_valid <= s2_valid;
+      case (s2_op)
+        FPU_ADD, FPU_SUB: s3_result <= packed_addresult;
+        FPU_MUL:          s3_result <= mul_result;
+        FPU_ABS:          s3_result <= {1'b0,      s2_a_pass[30:0]};
+        FPU_NEG:          s3_result <= {~s2_a_pass[31], s2_a_pass[30:0]};
+        FPU_SQRT: begin
+          // Approximate sqrt: exp/2, keep mantissa (rough)
+          s3_result <= {1'b0,
+                        8'((9'(s2_a_pass[30:23]) + 9'd127) >> 1),
+                        s2_a_pass[22:0]};
         end
-        FPU_ABS: p3_result <= {1'b0, p2_exp, p2_sum[22:0]};
-        FPU_NEG: p3_result <= {~p2_sign, p2_exp, p2_sum[22:0]};
-        FPU_CMP: p3_result <= {31'h0, (p1_a == p1_b)};
-        default: p3_result <= '0;
+        FPU_CMP:  s3_result <= (s2_a_pass == s2_b_pass) ? 32'h3F800000 : 32'h0;
+        default:  s3_result <= s2_a_pass;
       endcase
     end
   end
 
-  // ---- Stage 3: output ----
+  // ---- Stage 3 -> output ----
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       valid_out <= 1'b0;
@@ -190,12 +194,12 @@ module fpu (
       nan_flag  <= 1'b0;
       zero_flag <= 1'b0;
     end else begin
-      valid_out <= p3_valid;
-      result    <= p3_result;
-      overflow  <= &p3_result[30:23];
-      underflow <= (~|p3_result[30:23]) && (|p3_result[22:0]);
-      nan_flag  <= (&p3_result[30:23]) && (|p3_result[22:0]);
-      zero_flag <= ~|p3_result[30:0];
+      valid_out <= s3_valid;
+      result    <= s3_result;
+      overflow  <= &s3_result[30:23] && ~|s3_result[22:0];
+      underflow <= ~|s3_result[30:23] && |s3_result[22:0];
+      nan_flag  <= &s3_result[30:23] && |s3_result[22:0];
+      zero_flag <= ~|s3_result[30:0];
     end
   end
 
