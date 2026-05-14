@@ -1,0 +1,64 @@
+{
+  "meta": {
+    "version": 2
+  },
+
+  "PDK": "sky130B",
+  "STD_CELL_LIBRARY": "sky130_fd_sc_hd",
+
+  "DESIGN_NAME": "gpu_top",
+
+  "VERILOG_FILES": [
+    "dir::../../build/verilog/gpu_pkg.v",
+    "dir::../../build/verilog/alu.v",
+    "dir::../../build/verilog/fpu.v",
+    "dir::../../build/verilog/register_file.v",
+    "dir::../../build/verilog/simd_lane.v",
+    "dir::../../build/verilog/simd_engine.v",
+    "dir::../../build/verilog/warp_scheduler.v",
+    "dir::../../build/verilog/instruction_fetch.v",
+    "dir::../../build/verilog/command_processor.v",
+    "dir::../../build/verilog/shared_memory.v",
+    "dir::../../build/verilog/global_memory.v",
+    "dir::../../build/verilog/texture_cache.v",
+    "dir::../../build/verilog/vertex_shader.v",
+    "dir::../../build/verilog/primitive_assembly.v",
+    "dir::../../build/verilog/rasterizer.v",
+    "dir::../../build/verilog/fragment_shader.v",
+    "dir::../../build/verilog/framebuffer.v",
+    "dir::../../build/verilog/vga_controller.v",
+    "dir::../../build/verilog/ray_triangle_intersect.v",
+    "dir::../../build/verilog/tensor_core.v",
+    "dir::../../build/verilog/gpu_top.v"
+  ],
+
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 20.0,
+
+  "DESIGN_IS_CORE": true,
+  "FP_SIZING": "absolute",
+  "DIE_AREA": "0 0 2000 2000",
+  "FP_CORE_UTIL": 40,
+
+  "PL_TARGET_DENSITY_PCT": 40,
+
+  "MAX_FANOUT_CONSTRAINT": 16,
+
+  "SYNTH_STRATEGY": "AREA 0",
+
+  "RT_MAX_LAYER": "met4",
+
+  "VDD_NETS": ["vccd1"],
+  "GND_NETS": ["vssd1"],
+
+  "SYNTH_PARAMETERS": [
+    "global_memory.MEM_WORDS=256",
+    "global_memory.CACHE_SIZE=64",
+    "global_memory.LINE_SIZE=4",
+    "global_memory.ASSOC=2",
+    "texture_cache.TEX_WIDTH=16",
+    "texture_cache.TEX_HEIGHT=16",
+    "framebuffer.FB_WIDTH=64",
+    "framebuffer.FB_HEIGHT=48"
+  ]
+}

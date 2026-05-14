@@ -9,3 +9,12 @@ vivado/
 *.dcp
 *.bit
 .Xil/
+
+# OpenLane build artifacts
+build/
+runs/
+*.gds
+*.lef
+*.def
+*.oas
+obj_dir/
